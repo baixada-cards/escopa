@@ -1,5 +1,6 @@
 import { computeCaptureGroups, deriveEscopaHandChoices, normalizeCaptureGroupLabels } from './escopa-ui-state.ts'
-import type { Card, EscopaScoringSuit, EscopaState, HandMap, Score } from './escopa-engine.ts'
+import { RANK_VALUES, initialTableScopas, shouldMatchComplete, evaluateRoundPoints } from './escopa-engine.ts'
+import type { Card, EscopaScoringSuit, EscopaState } from './escopa-engine.ts'
 
 type MatchControllerErrorCode =
   | 'match_complete'
@@ -29,13 +30,6 @@ interface MatchControllerConfigDeck {
 
 type MatchControllerSeedConfig = Omit<EscopaMatchControllerConfig, 'deck'> & {
   deck?: Card[]
-}
-
-interface RoundScratchState {
-  hasCapture: boolean
-  roundCaptor: EscopaPlayer | null
-  roundScopas: Score
-  roundCaptured: HandMap
 }
 
 export type EscopaDeckType = 'spanish' | 'french'
@@ -147,19 +141,6 @@ const DECKS: Record<EscopaDeckType, string[]> = {
 
 const RANKS: ReadonlyArray<Card['rank']> = ['A', '2', '3', '4', '5', '6', '7', 'Q', 'J', 'K'] as const
 
-const SCORE_VALUES: Record<Card['rank'], number> = {
-  A: 1,
-  '2': 2,
-  '3': 3,
-  '4': 4,
-  '5': 5,
-  '6': 6,
-  '7': 7,
-  Q: 8,
-  J: 9,
-  K: 10,
-}
-
 const DEFAULT_MATCH_SCORE = 15
 const DEFAULT_MATCH_REDEALS = 2
 
@@ -201,42 +182,7 @@ function resolveScoringSuit(deckType: EscopaDeckType): EscopaScoringSuit {
 }
 
 function cardValue(rank: Card['rank']): number {
-  return SCORE_VALUES[rank]
-}
-
-function initialTableScopas(table: Card[]): [number, Card[]] {
-  if (table.length !== 4) {
-    return [0, []]
-  }
-
-  const total = table.reduce((sum, card) => sum + cardValue(card.rank), 0)
-  if (total === 15) {
-    return [1, [...table]]
-  }
-
-  for (let start = 0; start < table.length; start += 1) {
-    for (let mask = 1; mask < (1 << table.length); mask += 1) {
-      if ((mask & (1 << start)) === 0) {
-        continue
-      }
-
-      let subsetTotal = 0
-      for (let index = 0; index < table.length; index += 1) {
-        if ((mask & (1 << index)) !== 0) {
-          subsetTotal += cardValue(table[index]!.rank)
-        }
-      }
-
-      if (subsetTotal === 15) {
-        const complementTotal = total - subsetTotal
-        if (complementTotal === 15) {
-          return [2, [...table]]
-        }
-      }
-    }
-  }
-
-  return [0, []]
+  return RANK_VALUES[rank]
 }
 
 function nextPlayer(player: EscopaPlayer): EscopaPlayer {
@@ -273,119 +219,20 @@ function cardById(cards: Card[], ids: string[]): Card[] {
   })
 }
 
-function shouldMatchComplete(score: Score, target: number): boolean {
-  const p0 = score[0]
-  const p1 = score[1]
-  return (p0 >= target || p1 >= target) && p0 !== p1
-}
+function applyRoundComplete(state: MatchControllerState): void {
+  state.captured[state.last_captor ?? state.dealer].push(...state.table)
 
-function belaPoints(scoringSuit: EscopaScoringSuit, captured: HandMap): Score {
-  const beloCards = new Set<Card['rank']>(['A', '7', 'Q', 'K'])
-  return {
-    0: captured[0].filter((card) => card.suit === scoringSuit && beloCards.has(card.rank)).length,
-    1: captured[1].filter((card) => card.suit === scoringSuit && beloCards.has(card.rank)).length,
-  }
-}
-
-function majorityCards(captured: HandMap): { winner: EscopaPlayer | null; counts: Score } {
-  const counts: Score = {
-    0: captured[0].length,
-    1: captured[1].length,
-  }
-
-  if (counts[0] === counts[1]) {
-    return { winner: null, counts }
-  }
-
-  return {
-    winner: counts[0] > counts[1] ? 0 : 1,
-    counts,
-  }
-}
-
-function majoritySevens(captured: HandMap): { winner: EscopaPlayer | null; counts: Score } {
-  const counts: Score = {
-    0: captured[0].filter((card) => card.rank === '7').length,
-    1: captured[1].filter((card) => card.rank === '7').length,
-  }
-
-  if (counts[0] === counts[1]) {
-    return { winner: null, counts }
-  }
-
-  return {
-    winner: counts[0] > counts[1] ? 0 : 1,
-    counts,
-  }
-}
-
-function majorityScoringSuit(scoringSuit: EscopaScoringSuit, captured: HandMap): { winner: EscopaPlayer | null; counts: Score } {
-  const counts: Score = {
-    0: captured[0].filter((card) => card.suit === scoringSuit).length,
-    1: captured[1].filter((card) => card.suit === scoringSuit).length,
-  }
-
-  if (counts[0] === counts[1]) {
-    return { winner: null, counts }
-  }
-
-  return {
-    winner: counts[0] > counts[1] ? 0 : 1,
-    counts,
-  }
-}
-
-function computeRoundScoring(scopas: Score, scoringSuit: EscopaScoringSuit, captured: HandMap): Score {
-  const belos = belaPoints(scoringSuit, captured)
-  const majorityCardsResult = majorityCards(captured)
-  const majoritySevensResult = majoritySevens(captured)
-  const majoritySuitResult = majorityScoringSuit(scoringSuit, captured)
-
-  return {
-    0:
-      scopas[0]
-      + belos[0]
-      + (majorityCardsResult.winner === 0 ? 1 : 0)
-      + (majoritySevensResult.winner === 0 ? 1 : 0)
-      + (majoritySuitResult.winner === 0 ? 1 : 0),
-    1:
-      scopas[1]
-      + belos[1]
-      + (majorityCardsResult.winner === 1 ? 1 : 0)
-      + (majoritySevensResult.winner === 1 ? 1 : 0)
-      + (majoritySuitResult.winner === 1 ? 1 : 0),
-  }
-}
-
-function applyRoundComplete(
-  state: MatchControllerState,
-  scratch: RoundScratchState,
-): void {
-  if (scratch.hasCapture) {
-    if (scratch.roundCaptor == null) {
-      throw new Error('round completion invariant violation: missing captor')
-    }
-
-    state.last_captor = scratch.roundCaptor
-    state.captured[scratch.roundCaptor] = [...state.captured[scratch.roundCaptor], ...state.table]
-    scratch.roundCaptured[scratch.roundCaptor] = [...scratch.roundCaptured[scratch.roundCaptor], ...state.table]
-  } else {
-    state.captured[state.dealer] = [...state.captured[state.dealer], ...state.table]
-    scratch.roundCaptured[state.dealer] = [...scratch.roundCaptured[state.dealer], ...state.table]
-    state.last_captor = null
-  }
-
-  const roundPoints = computeRoundScoring(scratch.roundScopas, state.scoring_suit, scratch.roundCaptured)
+  const roundPoints = evaluateRoundPoints(state)
   state.round_points = roundPoints
   state.score[0] += roundPoints[0]
   state.score[1] += roundPoints[1]
-  state.match_complete = shouldMatchComplete(state.score, state.target_score)
+  state.match_complete = shouldMatchComplete(state)
   state.round_complete = true
   state.next_player = null
   state.table = []
 }
 
-function applyInitialTableCapture(state: MatchControllerState, scratch: RoundScratchState): void {
+function applyInitialTableCapture(state: MatchControllerState): void {
   const [scopas, captureTable] = initialTableScopas(state.table)
   if (captureTable.length === 0) {
     return
@@ -393,10 +240,6 @@ function applyInitialTableCapture(state: MatchControllerState, scratch: RoundScr
 
   state.captured[state.dealer] = [...state.captured[state.dealer], ...captureTable]
   state.scopas[state.dealer] += scopas
-  scratch.roundScopas[state.dealer] += scopas
-  scratch.roundCaptured[state.dealer] = [...scratch.roundCaptured[state.dealer], ...captureTable]
-  scratch.hasCapture = true
-  scratch.roundCaptor = state.dealer
   state.last_captor = state.dealer
   state.table = []
 }
@@ -404,7 +247,6 @@ function applyInitialTableCapture(state: MatchControllerState, scratch: RoundScr
 function buildInitialState(config: MatchControllerConfigDeck & MatchControllerSeedConfig): {
   state: MatchControllerState
   deck: Card[]
-  scratch: RoundScratchState
 } {
   const deckType = ensureDeckType(config.deck_type)
   const source = cloneCards(config.deck)
@@ -437,26 +279,15 @@ function buildInitialState(config: MatchControllerConfigDeck & MatchControllerSe
     redeals_remaining: config.redeals_remaining ?? DEFAULT_MATCH_REDEALS,
   }
 
-  const scratch: RoundScratchState = {
-    hasCapture: false,
-    roundCaptor: null,
-    roundScopas: { 0: 0, 1: 0 },
-    roundCaptured: {
-      0: [],
-      1: [],
-    },
-  }
-
   state.stock_remaining = deck.length
-  applyInitialTableCapture(state, scratch)
+  applyInitialTableCapture(state)
 
-  return { state, deck, scratch }
+  return { state, deck }
 }
 
 class EscopaMatchControllerImpl implements EscopaMatchController {
   private state: MatchControllerState
   private deck: Card[]
-  private scratch: RoundScratchState
   private roundNumber: number
   private redealsRemaining: number
   private readonly deckType: EscopaDeckType
@@ -467,7 +298,7 @@ class EscopaMatchControllerImpl implements EscopaMatchController {
   constructor(config: EscopaMatchControllerConfig = {}) {
     const deckType = ensureDeckType(config.deck_type)
     const seedDeck = config.deck == null ? createEscopaDeck({ deck_type: deckType }) : cloneCards(config.deck)
-    const { state, deck, scratch } = buildInitialState({
+    const { state, deck } = buildInitialState({
       deck_type: deckType,
       deck: seedDeck,
       dealer: config.dealer,
@@ -478,7 +309,6 @@ class EscopaMatchControllerImpl implements EscopaMatchController {
 
     this.state = state
     this.deck = deck
-    this.scratch = scratch
     this.roundNumber = 1
     this.deckType = deckType
     this.shuffle = config.shuffle ?? defaultShuffle
@@ -610,19 +440,15 @@ class EscopaMatchControllerImpl implements EscopaMatchController {
       this.state.hands[action.player] = this.state.hands[action.player].filter((card) => card.id !== action.card_id)
       this.state.table = this.state.table.filter((card) => !capturedIds.has(card.id))
       this.state.captured[action.player] = [...this.state.captured[action.player], playedCard, ...capturedCards]
-      this.scratch.roundCaptured[action.player] = [...this.scratch.roundCaptured[action.player], playedCard, ...capturedCards]
       if (this.state.table.length === 0) {
         this.state.scopas[action.player] += 1
-        this.scratch.roundScopas[action.player] += 1
       }
 
-      this.scratch.hasCapture = true
-      this.scratch.roundCaptor = action.player
       this.state.last_captor = action.player
     }
 
     if (this.shouldEndRound()) {
-      applyRoundComplete(this.state, this.scratch)
+      applyRoundComplete(this.state)
       this.state.stock_remaining = this.deck.length
       return
     }
@@ -648,7 +474,7 @@ class EscopaMatchControllerImpl implements EscopaMatchController {
     }
 
     const nextDealer = nextPlayer(this.state.dealer)
-    const { state, deck, scratch } = buildInitialState({
+    const { state, deck } = buildInitialState({
       deck_type: this.deckType,
       deck: this.seedDeck,
       dealer: nextDealer,
@@ -668,7 +494,6 @@ class EscopaMatchControllerImpl implements EscopaMatchController {
       redeals_remaining: this.redealsRemaining,
     }
     this.deck = deck
-    this.scratch = scratch
     this.roundNumber += 1
     this.state.next_player = nextPlayer(this.state.dealer)
   }
@@ -682,7 +507,7 @@ class EscopaMatchControllerImpl implements EscopaMatchController {
       throwControllerError('action_not_allowed_in_round', 'redeal_match rejected: active round in progress')
     }
 
-    const { state, deck, scratch } = buildInitialState({
+    const { state, deck } = buildInitialState({
       deck_type: this.deckType,
       deck: this.seedDeck,
       dealer: this.state.dealer,
@@ -697,7 +522,6 @@ class EscopaMatchControllerImpl implements EscopaMatchController {
       round_number: 1,
     }
     this.deck = deck
-    this.scratch = scratch
     this.redealsRemaining = this.redealsRemaining - 1
     this.roundNumber = 1
   }

@@ -9,7 +9,7 @@ type CardValue = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
 
 const BELLO_RANKS = ['A', '7', 'Q', 'K'] as const
 
-const RANK_VALUES: Record<Rank, CardValue> = {
+export const RANK_VALUES: Record<Rank, CardValue> = {
   A: 1,
   '2': 2,
   '3': 3,
@@ -20,6 +20,10 @@ const RANK_VALUES: Record<Rank, CardValue> = {
   Q: 8,
   J: 9,
   K: 10,
+}
+
+export function isBelo(card: Card, suit: EscopaScoringSuit) {
+  return card.suit === suit && BELLO_RANKS.some(rank => rank === card.rank)
 }
 
 type RejectionCategory =
@@ -380,7 +384,7 @@ function applyInitialTableResolution(state: EscopaEngineState): void {
   state.next_player = state.dealer === 0 ? 1 : 0
 }
 
-function initialTableScopas(table: Card[]): [number, Card[]] {
+export function initialTableScopas(table: Card[]): [number, Card[]] {
   if (table.length !== 4) {
     return [0, []]
   }
@@ -390,16 +394,9 @@ function initialTableScopas(table: Card[]): [number, Card[]] {
     return [1, [...table]]
   }
 
-  for (let i = 0; i < table.length; i++) {
+  if (totalValue === 30) {
     for (let mask = 1; mask < 1 << table.length; mask++) {
-      if ((mask & (1 << i)) === 0) {
-        continue
-      }
-      const subsetSum = sumByMask(table, mask)
-      const complementSum = totalValue - subsetSum
-      if (subsetSum === 15 && complementSum === 15) {
-        return [2, [...table]]
-      }
+      if (sumByMask(table, mask) === 15) return [2, [...table]]
     }
   }
 
@@ -422,11 +419,11 @@ function completeRound(state: EscopaEngineState): void {
   }
   state.table = []
 
-  const roundPoints = evaluateRoundPoints(
-    state._roundScopas,
-    state.scoring_suit,
-    state._roundCaptured,
-  )
+  const roundPoints = evaluateRoundPoints({
+    scopas: state._roundScopas,
+    scoring_suit: state.scoring_suit,
+    captured: state._roundCaptured,
+  })
   state.round_points = roundPoints
   state.round_complete = true
   state.score[0] += roundPoints[0]
@@ -435,49 +432,37 @@ function completeRound(state: EscopaEngineState): void {
   state.next_player = null
 }
 
-function shouldMatchComplete(state: EscopaEngineState): boolean {
-  const p0 = state.score[0]
-  const p1 = state.score[1]
-  const target = state.target_score
-
-  if (p0 >= target || p1 >= target) {
-    if (p0 === p1) {
-      return false
-    }
-    return true
-  }
-
-  return false
+export function shouldMatchComplete({ score, target_score }: EscopaState) {
+  return Math.max(score[0], score[1]) >= target_score && score[0] !== score[1]
 }
 
 function shouldEndRound(state: EscopaEngineState): boolean {
   return state.stock_remaining === 0 && state.hands[0].length === 0 && state.hands[1].length === 0
 }
 
-function evaluateRoundPoints(
-  scopas: Score,
-  scoringSuit: EscopaScoringSuit,
-  allCaptured: HandMap,
-): Score {
-  const belos = beloScores(scoringSuit, allCaptured)
-  const majorityCards = majorityCardWinner(allCaptured)
-  const majoritySevens = majoritySevensWinner(allCaptured)
-  const majorityScoringSuitCards = majorityScoringSuitCardWinner(scoringSuit, allCaptured)
+type RoundStats = Pick<EscopaState, 'scopas' | 'scoring_suit' | 'captured'>
 
-  return {
-    0:
-      scopas[0]
-      + belos[0]
-      + (majorityCards.winner === 0 ? 1 : 0)
-      + (majoritySevens.winner === 0 ? 1 : 0)
-      + (majorityScoringSuitCards.winner === 0 ? 1 : 0),
-    1:
-      scopas[1]
-      + belos[1]
-      + (majorityCards.winner === 1 ? 1 : 0)
-      + (majoritySevens.winner === 1 ? 1 : 0)
-      + (majorityScoringSuitCards.winner === 1 ? 1 : 0),
+export function roundBreakdown({ scopas, scoring_suit, captured }: RoundStats) {
+  const belos = beloScores(scoring_suit, captured)
+  function majority(name: string, { counts, winner }: { counts: Score, winner: Player | null }) {
+    return { name, counts, majority: true, points: { 0: Number(winner === 0), 1: Number(winner === 1) } }
   }
+  return [
+    { name: 'Scopas', counts: scopas, points: scopas, majority: false },
+    { name: 'Belos', counts: belos, points: belos, majority: false },
+    majority(scoring_suit === 'OROS' ? 'Coins' : 'Diamonds', majorityScoringSuitCardWinner(scoring_suit, captured)),
+    majority('Sevens', majoritySevensWinner(captured)),
+    majority('Cards', majorityCardWinner(captured)),
+  ]
+}
+
+export function evaluateRoundPoints(stats: RoundStats): Score {
+  const total = { 0: 0, 1: 0 }
+  for (const { points } of roundBreakdown(stats)) {
+    total[0] += points[0]
+    total[1] += points[1]
+  }
+  return total
 }
 
 function majorityScoringSuitCardWinner(scoringSuit: EscopaScoringSuit, captured: HandMap): { winner: Player | null; counts: Score } {
@@ -492,10 +477,9 @@ function majorityScoringSuitCardWinner(scoringSuit: EscopaScoringSuit, captured:
 }
 
 function beloScores(suit: EscopaScoringSuit, captured: HandMap): Score {
-  const beloCards = new Set<Rank>(BELLO_RANKS)
   return {
-    0: captured[0].filter((card) => card.suit === suit && beloCards.has(card.rank)).length,
-    1: captured[1].filter((card) => card.suit === suit && beloCards.has(card.rank)).length,
+    0: captured[0].filter((card) => isBelo(card, suit)).length,
+    1: captured[1].filter((card) => isBelo(card, suit)).length,
   }
 }
 

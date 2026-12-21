@@ -10,20 +10,29 @@ card, and brass visual language through an exact signed
 [`design-system`](https://github.com/baixada-cards/design-system) revision,
 but owns its rules and product behavior here.
 
-## What works
+## Playing a match
 
-- Spanish and French 40-card deck semantics;
-- mandatory captures summing to 15, including multiple capture choices;
-- initial-table, scopa, last-captor, redeal, round, category, and match scoring;
-- 33 executable fixtures covering valid, invalid, deck-parity, and scoring
-  behavior;
-- a deterministic local opponent with no account, server, or provider key;
-- desktop and touch-sized table layouts with playable-card and capture-choice
-  controls;
-- procedural card/score cues with no media files or licensing dependency.
+You lead the first round against Rosa, a local computer opponent. Each card
+shows its capture value. The four starred diamonds (or coins in the Spanish deck) are belos. Tap a hand card
+to play it immediately. If it can capture more than one set, use the arrows
+or tap a dashed table card to change sets. Press Capture or tap the same
+hand card again to confirm. On a keyboard, use 1–3 to select, the
+arrow keys to switch sets, Enter to play and Escape to cancel.
 
-The current UI is deliberately a small playable product, not a solver or
-online service.
+Open the scorecard for the current counts and provisional points. Each
+round has six deals. Scores settle after the last deal, and the first player
+to reach 15 with a lead wins. The rules panel explains opening sweeps,
+leftovers and ties.
+
+History lists moves in the current round. Undo takes back your last play
+and Rosa’s reply, including across a deal, until you start the next round.
+A versioned shuffle seed and action log in browser storage restore the
+match after reload. If storage is unavailable, you can still play in memory.
+
+The table defaults to the French deck. Choose **Deck** to switch to the
+Spanish deck without restarting the match. Your choice is saved on this
+device. The engine supports both 40-card decks and is checked against
+33 executable fixtures.
 
 ## Develop
 
@@ -50,6 +59,7 @@ production build on port 3002.
 - `rules/fixtures/` — the `escopa-fixture/v1` executable corpus and schema.
 - `src/lib/escopa-engine.ts` — fixture-facing rules implementation.
 - `src/lib/escopa-match-controller.ts` — deck, redeal, round, and match flow.
+- `src/lib/escopa-session.ts` — replay, undo, capture options, and local strategy.
 - `src/components/escopa/` — the table and interaction components.
 - `app/` — the standalone Next.js entrypoint and Escopa icon.
 - `tests/e2e/` — desktop/mobile playability and layout checks.
