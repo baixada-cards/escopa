@@ -1,414 +1,205 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-
-import {
-  deriveEscopaDeckDockState,
-  deriveEscopaHandChoices,
-  deriveEscopaScoreSlots,
-  deriveEscopaTableStacks,
-} from '../../lib/escopa-ui-state'
-import {
-  createEscopaMatchController,
-  resolveDeterministicEscopaAction,
-  type EscopaMatchController,
-} from '../../lib/escopa-match-controller'
-import { deriveEscopaCueHooks, type EscopaCueHook } from '../../lib/escopa-cues'
-import type { EscopaState } from '../../lib/escopa-engine'
-import { useEscopaSoundFx } from '../../lib/escopa-sound'
-
-import { EscopaCapturedPile } from './EscopaCapturedPile'
-import { EscopaCaptureSweep } from './EscopaCaptureSweep'
-import { collectSweepGhosts, type EscopaSweepGhost } from './escopa-sweep-ghosts'
-import { EscopaCueOverlay } from './EscopaCueOverlay'
-import { EscopaDeckDock } from './EscopaDeckDock'
-import { EscopaHand } from './EscopaHand'
+import { useEffect, useState, type CSSProperties } from 'react'
+import { RANK_VALUES, type Card } from '../../lib/escopa-engine'
+import { choices, dealNumber, type Move } from '../../lib/escopa-session'
+import type { EscopaCaptureGroup } from '../../lib/escopa-ui-state'
+import { cardName, equation } from './escopa-card-display'
 import { EscopaScorePad } from './EscopaScorePad'
-import { EscopaTableRack } from './EscopaTableRack'
-
+import { Icon } from './Icon'
+import { DeckArt, PlayingCard } from './PlayingCard'
+import { TableDialog } from './TableDialog'
+import { useCardMotion } from './useCardMotion'
+import { useMatch } from './useMatch'
 import './EscopaTableFoundation.css'
 
-type EscopaChoiceSelection = Record<string, string | null>
-
-type EscopaMatchSnapshot = EscopaState & {
-  round_number: number
-  redeals_remaining: number
+function moveLabel(move: Move) {
+  const who = move.player ? 'Rosa' : 'You'
+  if (!move.taken.length) return `${who} discarded ${cardName(move.card)}`
+  return `${who} ${move.scopa ? 'swept the table' : 'captured'} ${equation([move.card, ...move.taken])}`
 }
 
-const localPlayer: 0 | 1 = 0
+function fan(index: number, count: number) {
+  const offset = index - (count - 1) / 2
+  return { '--offset': offset, '--rise': Math.abs(offset) } as CSSProperties
+}
 
 export function EscopaTableFoundation() {
-  const [matchController, setMatchController] = useState<EscopaMatchController | null>(null)
-  const [snapshot, setSnapshot] = useState<EscopaMatchSnapshot | null>(null)
-  const [selectionByCardId, setSelectionByCardId] = useState<EscopaChoiceSelection>({})
-  const [hoveredCardId, setHoveredCardId] = useState<string | null>(null)
-  const [viewportWidth, setViewportWidth] = useState<number>(1280)
-  const [compactMode, setCompactMode] = useState(false)
-  const [actionError, setActionError] = useState<string | null>(null)
-  const [sweepGhosts, setSweepGhosts] = useState<EscopaSweepGhost[]>([])
-  const [visibleEscopaCueHooks, setVisibleEscopaCueHooks] = useState<EscopaCueHook[]>([])
-  const previousSnapshotRef = useRef<EscopaMatchSnapshot | null>(null)
-  const cueExpireTimerRef = useRef<number | null>(null)
-  const cueSoundTimerRef = useRef<number[]>([])
-  const { playSound } = useEscopaSoundFx({ enabled: true, volume: 0.35 })
+  const { session, before, panel, setPanel, play, sound, toggleSound, changeDeck, restart, next, takeBack, canSave } = useMatch()
+  const [selection, setSelection] = useState<{ card: Card, index: number }>()
+  const [hover, setHover] = useState<Card>()
 
-  const isInitialized = snapshot != null && matchController != null
+  const board = before ?? session?.board
+  const active = !before && board?.next_player === 0
+  const selected = selection?.card
+  const preview = active ? selected ?? hover : undefined
+  const groups = board && preview ? choices(board, preview) : []
+  const index = selection?.index ?? 0
+  const group = groups[index]
+  const last = session?.moves.at(-1)
+  const moving = before && last
+  const root = useCardMotion(board, moving)
+  const targets = moving?.taken ?? group?.cards ?? []
+  const hand = board?.hands[0].filter(card => card.id !== moving?.card.id) ?? []
 
-  const refreshController = useCallback(() => {
-    if (matchController == null) return
-    setSnapshot(matchController.snapshot())
-    setActionError(null)
-  }, [matchController])
-
-  const initializeController = useCallback(() => {
-    const controller = createEscopaMatchController({ deck_type: 'spanish' })
-    setMatchController(controller)
-    setSnapshot(controller.snapshot())
-    setActionError(null)
-    setSelectionByCardId({})
-    setHoveredCardId(null)
-    previousSnapshotRef.current = null
-    setVisibleEscopaCueHooks([])
-  }, [])
-
-  useEffect(() => {
-    const onResize = () => {
-      setViewportWidth(window.innerWidth)
-      setCompactMode(window.innerWidth < 800)
-    }
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!isInitialized) {
-      initializeController()
-    }
-  }, [initializeController, isInitialized])
-
-  // Cue derivation: compare consecutive snapshots and surface scopa/pontos moments.
-  useEffect(() => {
-    if (!isInitialized) {
-      previousSnapshotRef.current = null
-      setVisibleEscopaCueHooks([])
-      return
-    }
-
-    const previousSnapshot = previousSnapshotRef.current
-    if (previousSnapshot == null) {
-      previousSnapshotRef.current = snapshot
-      return
-    }
-
-    const nextHooks = deriveEscopaCueHooks({
-      previous: previousSnapshot,
-      current: snapshot,
-    })
-
-    if (cueExpireTimerRef.current != null) {
-      window.clearTimeout(cueExpireTimerRef.current)
-      cueExpireTimerRef.current = null
-    }
-
-    for (const soundTimer of cueSoundTimerRef.current) {
-      window.clearTimeout(soundTimer)
-    }
-    cueSoundTimerRef.current = []
-
-    if (nextHooks.length === 0) {
-      setVisibleEscopaCueHooks([])
-      previousSnapshotRef.current = snapshot
-      return
-    }
-
-    setVisibleEscopaCueHooks(nextHooks)
-    for (const [index, hook] of nextHooks.entries()) {
-      const timerId = window.setTimeout(() => {
-        if (hook.type === 'escopa_pontos_progress') {
-          playSound('score', { scorePoints: hook.scoreDelta })
-        } else {
-          playSound('card_play')
-        }
-      }, 90 * index)
-      cueSoundTimerRef.current.push(timerId)
-    }
-
-    cueExpireTimerRef.current = window.setTimeout(() => {
-      setVisibleEscopaCueHooks([])
-      cueExpireTimerRef.current = null
-    }, 1600)
-
-    previousSnapshotRef.current = snapshot
-  }, [isInitialized, playSound, snapshot])
-
-  useEffect(() => {
-    return () => {
-      if (cueExpireTimerRef.current != null) {
-        window.clearTimeout(cueExpireTimerRef.current)
-      }
-
-      for (const soundTimer of cueSoundTimerRef.current) {
-        window.clearTimeout(soundTimer)
-      }
-      cueSoundTimerRef.current = []
-    }
-  }, [])
-
-  useEffect(() => {
-    setSelectionByCardId({})
-    setHoveredCardId(null)
-  }, [snapshot?.next_player, snapshot?.round_number])
-
-  // Deterministic opponent: short beat, then play.
-  useEffect(() => {
-    if (!isInitialized || snapshot.next_player !== 1 || snapshot.round_complete || snapshot.match_complete) {
-      return undefined
-    }
-
-    const timer = window.setTimeout(() => {
-      try {
-        if (matchController == null) return
-        const action = resolveDeterministicEscopaAction(snapshot, 1, selectionByCardId)
-        const playedCard = snapshot.hands[1].find((card) => card.id === action.card_id)
-        if (playedCard != null && action.capture_group_id != null) {
-          const villainChoices = deriveEscopaHandChoices({
-            state: {
-              hands: snapshot.hands,
-              table: snapshot.table,
-              next_player: snapshot.next_player,
-            },
-            player: 1,
-            scoringSuit: snapshot.scoring_suit,
-            selectedCaptureChoiceIdByCardId: selectionByCardId,
-          })
-          const group = villainChoices.byCard[action.card_id]?.captureGroups
-            .find((candidate) => candidate.id === action.capture_group_id)
-          if (group != null) {
-            setSweepGhosts((previous) => [
-              ...previous,
-              ...collectSweepGhosts({ playedCard, capturedCards: group.cards, captor: 1 }),
-            ])
-          }
-        }
-        matchController.play(action)
-        playSound('card_play')
-        refreshController()
-        setSelectionByCardId({})
-      } catch (error) {
-        setActionError(error instanceof Error ? error.message : 'Opponent move failed.')
-      }
-    }, 560)
-
-    return () => {
-      window.clearTimeout(timer)
-    }
-  }, [isInitialized, matchController, playSound, refreshController, selectionByCardId, snapshot])
-
-  const heroChoices = useMemo(() => {
-    if (snapshot == null) return null
-    return deriveEscopaHandChoices({
-      state: {
-        hands: snapshot.hands,
-        table: snapshot.table,
-        next_player: snapshot.next_player,
-      },
-      player: localPlayer,
-      scoringSuit: snapshot.scoring_suit,
-      selectedCaptureChoiceIdByCardId: selectionByCardId,
-    })
-  }, [selectionByCardId, snapshot])
-
-  const heroActive =
-    isInitialized &&
-    snapshot.next_player === localPlayer &&
-    !snapshot.round_complete &&
-    !snapshot.match_complete
-
-  const highlightedCardIds = useMemo(() => {
-    const ids = new Set<string>()
-    if (!heroActive || heroChoices == null || hoveredCardId == null) return ids
-    const choice = heroChoices.byCard[hoveredCardId]
-    if (choice == null) return ids
-    const selectedGroup =
-      choice.captureGroups.find((group) => group.id === choice.selectedCaptureGroupId) ??
-      choice.captureGroups[0]
-    if (selectedGroup == null) return ids
-    for (const cardId of selectedGroup.cardIds) {
-      ids.add(cardId)
-    }
-    return ids
-  }, [heroActive, heroChoices, hoveredCardId])
-
-  const cycleChoice = useCallback((cardId: string, direction: 'previous' | 'next') => {
-    if (heroChoices == null) return
-    const choice = heroChoices.byCard[cardId]
-    if (choice == null) return
-    const nextId = direction === 'next' ? choice.nextCaptureGroupId : choice.previousCaptureGroupId
-    if (nextId == null) return
-    setSelectionByCardId((previous) => ({
-      ...previous,
-      [cardId]: nextId,
-    }))
-  }, [heroChoices])
-
-  const playCard = useCallback((cardId: string) => {
-    if (!isInitialized || snapshot.next_player !== localPlayer) return
-    const choice = heroChoices?.byCard[cardId]
-    if (choice == null || !choice.playable) return
-    if (matchController == null) return
-
-    try {
-      const playedCard = snapshot.hands[localPlayer].find((card) => card.id === cardId)
-      const selectedGroup = choice.captureGroups.find((group) => group.id === choice.selectedCaptureGroupId)
-      if (playedCard != null && selectedGroup != null) {
-        setSweepGhosts((previous) => [
-          ...previous,
-          ...collectSweepGhosts({ playedCard, capturedCards: selectedGroup.cards, captor: localPlayer }),
-        ])
-      }
-      matchController.play({
-        player: localPlayer,
-        card_id: cardId,
-        capture_group_id: choice.selectedCaptureGroupId,
-      })
-      playSound('card_play')
-      refreshController()
-      setSelectionByCardId({})
-      setHoveredCardId(null)
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Unable to play that card.')
-    }
-  }, [heroChoices, isInitialized, matchController, playSound, refreshController, snapshot])
-
-  const startNextHand = useCallback(() => {
-    if (!isInitialized || !snapshot.round_complete || snapshot.match_complete) return
-    if (matchController == null) return
-
-    try {
-      matchController.start_next_hand()
-      refreshController()
-      setSelectionByCardId({})
-      previousSnapshotRef.current = null
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Unable to start next hand.')
-    }
-  }, [isInitialized, matchController, refreshController, snapshot])
-
-  if (!isInitialized) {
-    return (
-      <main className="et-root et-root--loading" data-testid="escopa-root">
-        <div className="et-loading-note">Pulling up a chair…</div>
-      </main>
-    )
+  function clear() {
+    setSelection(undefined)
+    setHover(undefined)
   }
 
-  const deckDock = deriveEscopaDeckDockState({
-    stockRemaining: snapshot.stock_remaining,
-    redealsRemaining: snapshot.redeals_remaining,
-    compactMode,
-    viewportWidth,
+  function cycle(delta: number) {
+    if (selected && groups.length) setSelection({ card: selected, index: (index + delta + groups.length) % groups.length })
+  }
+
+  function playCard(card: Card, capture?: EscopaCaptureGroup) {
+    if (!active) return
+    play({ player: 0, card_id: card.id, captured_card_ids: capture?.cardIds ?? [] })
+    clear()
+  }
+
+  function choose(card: Card, available: EscopaCaptureGroup[]) {
+    if (available.length <= 1) playCard(card, available[0])
+    else if (selected === card) playCard(card, group)
+    else setSelection({ card, index: 0 })
+  }
+
+  useEffect(() => {
+    if (!active || panel) return
+    function press(event: KeyboardEvent) {
+      if (event.altKey || event.metaKey || event.ctrlKey || event.repeat) return
+      const card = hand[Number(event.key) - 1]
+      if (card) {
+        setSelection({ card, index: 0 })
+        document.querySelectorAll<HTMLButtonElement>('.hand-card')[hand.indexOf(card)]?.focus()
+      } else if (event.key === 'Escape') clear()
+      else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') cycle(event.key === 'ArrowRight' ? 1 : -1)
+      else if (event.key === 'Enter' && selected && !(event.target instanceof HTMLButtonElement)) playCard(selected, group)
+      else return
+      event.preventDefault()
+    }
+    window.addEventListener('keydown', press)
+    return () => window.removeEventListener('keydown', press)
   })
-  const scoreSlots = deriveEscopaScoreSlots(snapshot.captured, snapshot.scopas, snapshot.scoring_suit)
-  const tableStacks = deriveEscopaTableStacks(snapshot.table, snapshot.scoring_suit)
-  const matchLine = snapshot.score[0] > snapshot.score[1] ? 'The match is yours.' : 'The match goes to them.'
 
-  return (
-    <main className="et-root" data-testid="escopa-root">
-      <div className="et-surface walnut" aria-hidden="true" />
-      <div className="et-lamp" aria-hidden="true" />
-      <div className="et-vignette" aria-hidden="true" />
+  if (!board || !session) return <main className="game" aria-busy="true" />
+  const table = moving ? [...board.table, moving.card] : board.table
+  const backs = board.hands[1].length - (moving?.player ?? 0)
+  const opening = !last && board.scopas[board.dealer]
+  const options = hand.map(card => choices(board, card))
+  const instruction = preview && group ? equation([preview, ...group.cards])
+    : !options.some(list => list.length) ? 'No capture available. Choose a discard.'
+    : !last ? 'Choose a card to make 15.' : ''
+  const result = board.round_complete
+  const status = moving ? moveLabel(moving) : result ? `You ${board.score[0]} – ${board.score[1]} Rosa`
+    : !active ? 'Rosa is thinking…' : selected ? (group ? equation([selected, ...group.cards]) : 'Leave on the table?')
+    : 'Your turn'
+  const deal = dealNumber(board)
+  const rows = table.length <= 5 ? 1 : table.length <= 12 ? 2 : 3
+  const columns = Math.max(4, Math.ceil(table.length / rows))
 
-      <div className="et-stage">
-        <header className="et-band et-band-villain">
-          <div className="et-band-slot et-band-slot-left" aria-hidden="true" />
-          <EscopaHand
-            cards={snapshot.hands[1]}
-            choices={null}
-            owner="villain"
-            active={false}
-          />
-          <div className="et-band-slot et-band-slot-right">
-            <EscopaCapturedPile
-              owner="villain"
-              capturedCount={snapshot.captured[1].length}
-              scopaCount={snapshot.scopas[1]}
-            />
-          </div>
-        </header>
-
-        <section className="et-table" data-testid="escopa-table" aria-label="Escopa table">
-          <div className="et-score-line">
-            <span>You {snapshot.score[0]}</span>
-            <span className="et-score-line-sep" aria-hidden="true">·</span>
-            <span>Them {snapshot.score[1]}</span>
-          </div>
-
-          <EscopaTableRack stacks={tableStacks} highlightedCardIds={highlightedCardIds} />
-
-          <div className="et-deck-slot">
-            <EscopaDeckDock dock={deckDock} />
-          </div>
-
-          {snapshot.round_complete && !snapshot.match_complete && (
-            <div className="et-rest">
-              <div className="et-rest-line">Hand complete.</div>
-              <button type="button" className="et-action" onClick={startNextHand}>
-                Deal the next hand
-              </button>
-            </div>
-          )}
-          {snapshot.match_complete && (
-            <div className="et-rest">
-              <div className="et-rest-line">{matchLine}</div>
-              <button type="button" className="et-action et-action-primary" onClick={initializeController}>
-                New match
-              </button>
-            </div>
-          )}
-
-          <EscopaCueOverlay hooks={visibleEscopaCueHooks} />
-        </section>
-
-        <EscopaCaptureSweep
-          ghosts={sweepGhosts}
-          onGhostDone={(key) => {
-            setSweepGhosts((previous) => previous.filter((ghost) => ghost.key !== key))
-          }}
-        />
-
-        <footer className="et-band et-band-hero">
-          <div className="et-band-slot et-band-slot-left">
-            {actionError != null && <p className="et-error">{actionError}</p>}
-          </div>
-          <EscopaHand
-            cards={snapshot.hands[0]}
-            choices={heroChoices}
-            owner="hero"
-            active={heroActive}
-            onPlay={playCard}
-            onCycle={cycleChoice}
-            onHoverChange={setHoveredCardId}
-          />
-          <div className="et-band-slot et-band-slot-right">
-            <EscopaCapturedPile
-              owner="you"
-              capturedCount={snapshot.captured[0].length}
-              scopaCount={snapshot.scopas[0]}
-            />
-          </div>
-        </footer>
+  return <main className="game" data-testid="escopa-root">
+    <DeckArt />
+    <section ref={root} className="board" aria-label="Escopa table" data-testid="escopa-table"
+      onClick={event => { if (!(event.target as Element).closest('button')) clear() }}>
+      <EscopaScorePad board={board} open={() => setPanel('score')} />
+      <div className="stock" data-testid="escopa-deck-dock">
+        <div className={board.stock_remaining ? 'stack' : 'empty'}>{board.stock_remaining > 0 && <PlayingCard />}</div>
+        <span>{board.stock_remaining} left</span>
+      </div>
+      <div className="opponent" data-testid="escopa-villain-hand">
+        <div className="opponent-label">Rosa</div>
+        <div className="backs" role="img" aria-label={`Rosa has ${backs} cards`}>
+          {Array.from({ length: backs }, (_, i) => <span key={i} data-position={`back-${i}`} style={fan(i, backs)}><PlayingCard /></span>)}
+        </div>
+        <div className="last-move">
+          {opening ? `${board.dealer ? 'Rosa' : 'You'} took the opening table for ${opening} ${opening === 1 ? 'scopa' : 'scopas'}` :
+            last && !moving ? moveLabel(last) : null}
+        </div>
       </div>
 
-      <EscopaScorePad
-        scoreSlots={scoreSlots}
-        score={snapshot.score}
-        scoringSuit={snapshot.scoring_suit}
-        roundNumber={snapshot.round_number}
-        targetScore={snapshot.target_score}
-      />
-    </main>
-  )
+      <div className="field" role="group" aria-label="Cards on the table">
+        <div className={`spread ${moving?.taken.length ? 'sweep' : ''} ${moving?.player ? 'away' : ''}`}
+          style={{ '--cols': columns, '--rows': rows } as CSSProperties}>
+          {table.map((card, i) => {
+            const played = moving?.card === card
+            const marked = targets.includes(card) || (played && targets.length > 0)
+            const alternate = selected && groups.findIndex(candidate => candidate.cards.includes(card))
+            const canSwitch = typeof alternate === 'number' && alternate >= 0 && !marked
+            return <button key={card.id} data-position={card.id} disabled={!canSwitch}
+              aria-label={`${cardName(card)}${marked ? ', selected for capture' : canSwitch ? ', choose this capture' : ''}`}
+              className={`field-card ${marked ? 'marked' : ''} ${played ? 'played' : ''}`}
+              style={{ '--angle': `${[-2.8, 1.6, -1.3, 2.9, -.8][i % 5]}deg` } as CSSProperties}
+              onClick={() => { if (selected && canSwitch) setSelection({ card: selected, index: alternate }) }}>
+              <PlayingCard card={card} />
+              {marked && !moving && <span className="tick"><Icon name="check" size={17} /></span>}
+            </button>
+          })}
+          {!table.length && <span className="clear-table">{result ? board.match_complete ? 'Match complete' : 'Round complete' : last?.scopa || opening ? 'Scopa!' : 'Empty table'}</span>}
+        </div>
+      </div>
+
+      <div className={moving ? 'turn in-play' : 'turn'}>
+        <div className="turn-heading" role="status">{status}</div>
+        {result ? <button className="primary" onClick={() => setPanel('result')}>View results</button> :
+          selected ? <div className="actions">
+            {groups.length > 1 && <div className="cycle">
+              <button aria-label="Previous capture" onClick={() => cycle(-1)}><Icon name="prev" /></button>
+              <span>{index + 1} / {groups.length}</span>
+              <button aria-label="Next capture" onClick={() => cycle(1)}><Icon name="next" /></button>
+            </div>}
+            <button id="confirm-play" className="primary" onClick={() => playCard(selected, group)}>
+              {group ? group.isScopaPotential ? 'Scopa!' : 'Capture' : `Discard ${RANK_VALUES[selected.rank]}`}
+            </button>
+            <button aria-label="Cancel selection" onClick={clear}><Icon name="close" /></button>
+          </div> : <div className="instruction">{active ? instruction : moving?.scopa ? 'Scopa! +1 point' : ''}</div>}
+      </div>
+
+      <div className="hand" data-testid="escopa-hero-hand" role="group" aria-label="Your hand">
+        {hand.map((card, i) => {
+          const available = options[i]
+          const label = available.length ? available[0].isScopaPotential ? 'Scopa' : 'Capture' : 'Discard'
+          return <button className="hand-card" key={card.id} data-position={card.id} disabled={!active} aria-pressed={selected === card}
+            aria-label={`${cardName(card)}, ${label}`} style={fan(i, hand.length)}
+            onPointerEnter={event => { if (event.pointerType === 'mouse' && active) setHover(card) }}
+            onPointerLeave={() => setHover(undefined)}
+            onClick={() => choose(card, available)}>
+            <PlayingCard card={card} />
+            <span className={available.length ? 'possible' : ''}>{active && <>
+              {available.length > 0 && <Icon name="Scopas" size={14} />}{label}
+            </>}</span>
+          </button>
+        })}
+      </div>
+
+      {!canSave && <div role="alert">Match saving unavailable</div>}
+    </section>
+
+    <footer className="toolbar">
+      <h1>Escopa</h1>
+      <div className="progress">
+        <span>Round {board.round_number}</span>
+        <span>Deal {deal} of 6</span>
+      </div>
+      <nav aria-label="Game controls">
+        <button disabled={!!moving || !session.moves.some(move => !move.player)}
+          onClick={() => { clear(); takeBack() }}><Icon name="undo" />Undo</button>
+        <button onClick={() => setPanel('history')}><Icon name="history" />History</button>
+        <button aria-label="Change deck" title="Change deck" disabled={!!moving}
+          onClick={() => setPanel('deck')}><Icon name="deck" />Deck</button>
+        <button aria-label="How to play" title="How to play" onClick={() => setPanel('rules')}>
+          <Icon name="book" /><span>How to play</span><span className="compact-label">Rules</span>
+        </button>
+        <button aria-label={sound ? 'Mute sound' : 'Enable sound'} title={sound ? 'Mute sound' : 'Enable sound'} onClick={toggleSound}>
+          <Icon name={sound ? 'sound' : 'mute'} /><span className="compact-label">{sound ? 'Sound' : 'Muted'}</span>
+        </button>
+        <button aria-label="New match" title="New match" onClick={() => setPanel('restart')}>
+          <Icon name="reset" /><span>New match</span><span className="compact-label">New</span>
+        </button>
+      </nav>
+    </footer>
+
+    {panel && <TableDialog panel={panel} session={session} close={() => setPanel(undefined)}
+      changeDeck={deck => { clear(); changeDeck(deck) }}
+      restart={() => { clear(); restart() }} next={() => { clear(); next() }} />}
+  </main>
 }

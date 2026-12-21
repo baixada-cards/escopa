@@ -1,0 +1,26 @@
+.deck-art { position: absolute; }
+.card {
+  display: block;
+  width: 100%;
+  aspect-ratio: 100/146;
+  border-radius: 6% / 4.11%;
+  background: linear-gradient(122deg, #fffbed, #fbf4df 56%, #efe3c7);
+  box-shadow: inset 0 1px 1px #fff9, inset 0 0 4px #63360555, 0 2px 0 #ae9670,
+    0 4px 4px #13080480, 0 9px 16px #10090399;
+}
+.card svg { display: block; width: 100%; }
+.card text { font-family: "Times New Roman", Times, serif; font-weight: 700; font-variant-numeric: lining-nums; }
+.etching { mix-blend-mode: multiply; }
+.OROS { color: #884908; }
+.COPAS { color: #902721; }
+.ESPADAS { color: #191d1d; }
+.BASTOS { color: #264932; }
+.DIAMONDS { color: #875007; }
+.HEARTS { color: #962622; }
+.SPADES { color: #161718; }
+.CLUBS { color: #284b37; }
+.back {
+  color: var(--brass-1);
+  background: linear-gradient(135deg, #6b332c, var(--card-back-a) 38%, var(--card-back-b));
+  box-shadow: inset 0 1px 1px #f0c38c55, inset 0 -1px 1px #17080188, 0 1.5px 0 #341515, var(--shadow-card);
+}

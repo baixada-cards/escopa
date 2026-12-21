@@ -106,7 +106,7 @@ export function useEscopaSoundFx({ enabled, volume }: EscopaSoundOptions) {
 
   const playSound = useCallback(
     (cue: EscopaSoundCue, options: EscopaSoundPlaybackOptions = {}) => {
-      if (!enabled || typeof window === 'undefined') return
+      if (!enabled || typeof AudioContext === 'undefined') return
 
       const context = contextRef.current ?? new AudioContext()
       contextRef.current = context

@@ -1,3 +1,4 @@
+import { RANK_VALUES, isBelo } from './escopa-engine.ts'
 import type { Card, EscopaScoringSuit, HandMap, Score } from './escopa-engine.ts'
 
 export type EscopaHandChoiceClass =
@@ -11,27 +12,10 @@ export type EscopaHandOutcome = 'discard' | 'capture'
 export type EscopaScopaBurst = 'opening' | 'double' | 'normal'
 export type EscopaPlayer = 0 | 1
 
-type RankValueMap = Record<string, number>
-
-const CARD_VALUES: RankValueMap = {
-  A: 1,
-  '2': 2,
-  '3': 3,
-  '4': 4,
-  '5': 5,
-  '6': 6,
-  '7': 7,
-  Q: 8,
-  J: 9,
-  K: 10,
-}
-
-const BELO_RANKS = new Set(['A', '7', 'Q', 'K'])
-
 const SORTED_PLAYER_KEYS = [0, 1] as const
 
-function cardValue(rank: string): number {
-  return CARD_VALUES[rank] ?? 0
+function cardValue(rank: Card['rank']): number {
+  return RANK_VALUES[rank]
 }
 
 export interface EscopaTableCardStack {
@@ -253,7 +237,7 @@ function captureGroupMaterialSignature(
       continue
     }
     scoringSuitCount += 1
-    if (BELO_RANKS.has(card.rank)) {
+    if (isBelo(card, scoringSuit)) {
       scoringSuitBeloCount += 1
     }
   }
@@ -360,7 +344,7 @@ export function deriveEscopaScoreSlots(
     let sevenCount = 0
 
     for (const card of playerCards) {
-      if (BELO_RANKS.has(card.rank) && card.suit === scoringSuit) {
+      if (isBelo(card, scoringSuit)) {
         beloCount += 1
       }
       if (card.suit === scoringSuit) {
